@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "claude-autoswitch",
   "name": "Claude Auto-switch",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Switches Orca to another Claude account you added in Orca when the active one nears its 5-hour or weekly limit. It never reads or stores tokens: Orca signs in and switches.",
   "author": { "name": "ivanmunozruiz", "url": "https://github.com/ivanmunozruiz" },
   "repository": "https://github.com/ivanmunozruiz/orca-claude-autoswitch",
@@ -32,6 +32,13 @@
         "default": 90,
         "minimum": 50,
         "maximum": 100
+      },
+      {
+        "key": "returnToDefault",
+        "title": "Return to your default account",
+        "description": "After your default account (your normal `claude` login) runs out and Orca moves to another one, switch back as soon as it is under the threshold again. If you leave it by hand while it still has room, the plugin leaves you there.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "systemLabel",

@@ -9,7 +9,7 @@ const HOUR = 3_600_000
 // `activeExtra`/`otherExtra` are Orca's `extraUsage`; left out, the account has none (Orca sends null).
 const extra = (spent, spendLimit = 750, enabled = true) => ({ unit: 'currency', currencyCode: 'EUR', enabled, spent, spendLimit })
 
-function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, otherUsed = 20, otherStatus = 'ok', otherFailure, sessionResetsAt = NOW + HOUR, provenance, activeExtra = null, otherExtra = null } = {}) {
+function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, otherUsed = 20, otherStatus = 'ok', otherFailure, otherResetsAt = NOW + 2 * HOUR, sessionResetsAt = NOW + HOUR, provenance, activeExtra = null, otherExtra = null } = {}) {
   const otherId = active === 'system' ? 'acct-b' : 'claude-system-default'
   return {
     claude: {
@@ -30,7 +30,7 @@ function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, oth
           accountId: otherId,
           rateLimits: {
             status: otherStatus,
-            session: { usedPercent: otherUsed, resetsAt: NOW + 2 * HOUR },
+            session: { usedPercent: otherUsed, resetsAt: otherResetsAt },
             weekly: { usedPercent: 5, resetsAt: NOW + 72 * HOUR },
             usageMetadata: { failureKind: otherFailure },
             extraUsage: otherExtra,
@@ -84,6 +84,24 @@ test('a parked account Orca can no longer refresh counts with its last figures',
   assert.equal(decide(listResult({ activeUsed: 95, otherUsed: 92, ...stale }), opts).action, 'exhausted')
 })
 
+test('asked to return, it goes back to the default login once that has room', () => {
+  const onB = { active: 'acct-b', activeUsed: 30 }
+  const home = { ...opts, returnHome: true }
+  assert.equal(decide(listResult(onB), opts).action, 'stay')
+  const d = decide(listResult(onB), home)
+  assert.equal(d.action, 'switch')
+  assert.equal(d.back, true)
+  assert.equal(d.to.id, 'system')
+  // The figures Orca kept from before the default login's window reset: full then, empty now.
+  const reset = { ...onB, otherUsed: 100, otherResetsAt: NOW - 1, otherStatus: 'error', otherFailure: 'stale-token' }
+  assert.equal(decide(listResult(reset), home).to.id, 'system')
+  assert.equal(decide(listResult({ ...onB, otherUsed: 95 }), home).action, 'stay')
+  assert.equal(decide(listResult({ ...onB, otherStatus: 'error' }), home).action, 'stay')
+  assert.equal(decide(listResult({ ...onB, provenance: 'system' }), home).action, 'wait')
+  // Already on the default login: the other account is never "home".
+  assert.equal(decide(listResult({ activeUsed: 30 }), home).action, 'stay')
+})
+
 test('extra usage is read only when the account has it on', () => {
   assert.deepEqual(decide(listResult({ activeExtra: extra(228) }), opts).active.extra, { spent: 228, limit: 750, currency: 'EUR' })
   assert.equal(decide(listResult({ activeExtra: null }), opts).active.extra, null)
@@ -93,14 +111,14 @@ test('extra usage is read only when the account has it on', () => {
 })
 
 // `list` is a result, or a function giving the result of each successive check.
-async function mount(list, { now = () => NOW } = {}) {
+async function mount(list, { now = () => NOW, settings = {} } = {}) {
   const selected = []
   worker.io.listAccounts = async () => (typeof list === 'function' ? list() : list)
   worker.io.selectAccount = async (id) => {
     selected.push(id)
   }
   worker.io.now = now
-  const host = mockHost({ capabilities: ['notifications:show', 'settings:own'], settings: { threshold: 90 } })
+  const host = mockHost({ capabilities: ['notifications:show', 'settings:own'], settings: { threshold: 90, ...settings } })
   const w = await mountWorker(worker, { host, commands: ['check'] })
   return { w, host, selected }
 }
@@ -113,6 +131,46 @@ test('the worker switches once, notifies, and does not bounce while the reading 
   assert.equal(host.callsOf('notifications.show').length, 1)
   assert.ok(host.callsOf('statusBar.update').some((fields) => fields.text === 'Org B 20%'))
   assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('the worker goes back to the default login when it has room, only after seeing it run out', async () => {
+  let clock = NOW
+  const onB = { active: 'acct-b', activeUsed: 30 }
+  let list = listResult(onB)
+  const { w, host, selected } = await mount(() => list, { now: () => clock })
+  const check = async (next) => {
+    list = listResult(next)
+    clock += 60_000
+    await w.command('check')
+  }
+  await w.command('check') // the default login has room and was never seen full: a switch by hand stays
+  assert.deepEqual(selected, [])
+  await check({ ...onB, otherUsed: 95 }) // it runs out
+  assert.deepEqual(selected, [])
+  await check(onB) // its window reset
+  assert.deepEqual(selected, ['system'])
+  const told = host.callsOf('notifications.show')
+  assert.equal(told.length, 1)
+  assert.equal(told[0].title, 'Claude switched back to System default')
+  assert.match(told[0].body, /System default has room again: it is at 20% \(threshold 90%\)\. Org B was at 30%\./)
+  await check(onB) // inside the cooldown
+  assert.deepEqual(selected, ['system'])
+  clock += 11 * 60_000
+  await check({ activeUsed: 10 }) // active with room again: what it saw is forgotten
+  await check(onB)
+  assert.deepEqual(selected, ['system'])
+  await w.deactivate()
+})
+
+test('with the setting off, the worker never goes back on its own', async () => {
+  const onB = { active: 'acct-b', activeUsed: 30 }
+  let list = listResult({ ...onB, otherUsed: 95 })
+  const { w, selected } = await mount(() => list, { settings: { returnToDefault: false } })
+  await w.command('check')
+  list = listResult(onB)
+  await w.command('check')
+  assert.deepEqual(selected, [])
   await w.deactivate()
 })
 

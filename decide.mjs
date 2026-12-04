@@ -45,7 +45,8 @@ function isWsl(claude, id) {
 
 // action: 'stay' (under the threshold), 'switch' (to `to`), 'exhausted' (no other account has
 // room) or 'wait' (Orca has no reading of the active account yet).
-export function decide(result, { threshold, now, systemLabel }) {
+// `returnHome`: go back to the default login as soon as it has room; the switch then carries `back`.
+export function decide(result, { threshold, now, systemLabel, returnHome = false }) {
   const claude = result?.claude
   const limits = result?.rateLimits
   const activeId = activeAccountId(claude)
@@ -75,7 +76,10 @@ export function decide(result, { threshold, now, systemLabel }) {
   const active = { id: activeId, label: labelOf(claude, activeId, systemLabel), used: activeUsed, extra: trusted ? extraOf(reading) : null }
   const base = { threshold, active, others }
   if (activeUsed === null) return { ...base, action: 'wait' }
-  if (activeUsed < threshold) return { ...base, action: 'stay' }
+  if (activeUsed < threshold) {
+    const home = returnHome ? others.find((o) => o.id === 'system' && o.used !== null && o.used < threshold) : null
+    return home ? { ...base, action: 'switch', to: home, back: true } : { ...base, action: 'stay' }
+  }
   const to = others
     .filter((o) => o.used !== null && o.used < threshold)
     .sort((a, b) => a.used - b.used)[0]

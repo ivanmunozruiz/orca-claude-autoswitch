@@ -34,6 +34,7 @@ Extra usage is optional and many plans do not have it. An account without it, or
 | Setting | Default | What it does |
 |---|---|---|
 | Switch at (% used) | 90 | Switch when the active account has used this share of its 5-hour or weekly window and another account is under it. |
+| Return to your default account | on | After your normal `claude` login runs out and Orca moves to another account, switch back as soon as it is under the threshold again. |
 | Name of your default account | empty | The name shown for your normal `claude` login, which otherwise reads "System default": Orca does not report that account's organization. |
 
 ## Running sessions
@@ -53,6 +54,7 @@ Every minute, and when you press the status bar item:
 3. A window whose reset time has passed counts as empty.
 4. If the active account is at or over the threshold, it switches to the other account with the lowest usage, as long as it has a reading and is under the threshold. It never switches twice within 10 minutes.
 5. Orca stops refreshing an account some time after Claude last ran on it ("Claude usage updates the next time Claude runs"). Its last figures still count, so it stays a target; any other failed reading does not.
+6. With **Return to your default account** on, it goes back to your normal `claude` login as soon as that is under the threshold again, which in practice is when its window resets. It does so only after seeing that login at or over the threshold: if you leave it by hand while it still has room, the plugin leaves you there. It forgets what it saw when Orca or the plugin restarts, and then skips that return.
 
 Only the 5-hour and weekly windows count, not per-model limits. Only accounts on this machine count, not WSL ones.
 

@@ -49,6 +49,10 @@ export default function activate(orca) {
   let inflight = null
   let lastSwitchAt = -Infinity
   let warnedExhausted = false
+  // The default login ran out: seen at the threshold, and not active with room since. Only then does
+  // the plugin go back to it, so a switch you make by hand while it has room is left alone.
+  // shortcut: kept in memory, so a restart forgets it and skips that return; persist it if that hurts.
+  let homeRanOut = false
   const spentBefore = new Map()
   const lastRiseAt = new Map()
 
@@ -74,15 +78,20 @@ export default function activate(orca) {
   async function run() {
     const threshold = Number(await orca.settings.get('threshold')) || 90
     const systemLabel = String((await orca.settings.get('systemLabel')) ?? '').trim()
+    const returnToDefault = (await orca.settings.get('returnToDefault')) !== false
     const now = io.now()
     let d
     try {
-      d = decide(await io.listAccounts(), { threshold, now, systemLabel })
+      d = decide(await io.listAccounts(), { threshold, now, systemLabel, returnHome: returnToDefault && homeRanOut })
     } catch (error) {
       orca.log(`could not read Orca accounts: ${error.message}`)
       await status({ text: 'Claude ?', tone: 'danger', tooltip: `Claude Auto-switch could not read Orca's accounts: ${error.message}` })
       return `Could not read Orca's accounts: ${error.message}`
     }
+
+    const home = [d.active, ...d.others].find((account) => account.id === 'system')
+    if (home?.used >= threshold) homeRanOut = true
+    else if (home === d.active && home.used !== null) homeRanOut = false
 
     await watchSpending(d, now)
 
@@ -96,8 +105,10 @@ export default function activate(orca) {
       }
       lastSwitchAt = now
       warnedExhausted = false
-      const message = `${d.active.label} reached ${d.active.used}% (threshold ${threshold}%). ${d.to.label} is at ${d.to.used}%.`
-      await notify(`Claude switched to ${d.to.label}`, message)
+      const message = d.back
+        ? `${d.to.label} has room again: it is at ${d.to.used}% (threshold ${threshold}%). ${d.active.label} was at ${d.active.used}%.`
+        : `${d.active.label} reached ${d.active.used}% (threshold ${threshold}%). ${d.to.label} is at ${d.to.used}%.`
+      await notify(`Claude switched ${d.back ? 'back ' : ''}to ${d.to.label}`, message)
       await status({ text: `${d.to.label} ${d.to.used}%`, tone: 'neutral', tooltip: tooltip(d, d.to.id) })
       return `Switched to ${d.to.label}. ${message}`
     }
