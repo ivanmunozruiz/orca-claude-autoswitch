@@ -9,7 +9,7 @@ const HOUR = 3_600_000
 // `activeExtra`/`otherExtra` are Orca's `extraUsage`; left out, the account has none (Orca sends null).
 const extra = (spent, spendLimit = 750, enabled = true) => ({ unit: 'currency', currencyCode: 'EUR', enabled, spent, spendLimit })
 
-function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, otherUsed = 20, otherStatus = 'ok', sessionResetsAt = NOW + HOUR, provenance, activeExtra = null, otherExtra = null } = {}) {
+function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, otherUsed = 20, otherStatus = 'ok', otherFailure, sessionResetsAt = NOW + HOUR, provenance, activeExtra = null, otherExtra = null } = {}) {
   const otherId = active === 'system' ? 'acct-b' : 'claude-system-default'
   return {
     claude: {
@@ -32,6 +32,7 @@ function listResult({ active = 'system', activeUsed = 50, activeWeekly = 10, oth
             status: otherStatus,
             session: { usedPercent: otherUsed, resetsAt: NOW + 2 * HOUR },
             weekly: { usedPercent: 5, resetsAt: NOW + 72 * HOUR },
+            usageMetadata: { failureKind: otherFailure },
             extraUsage: otherExtra,
           },
         },
@@ -75,6 +76,12 @@ test('waits when the reading belongs to another account (just after a switch)', 
 test('never switches to an account without a reading, nor to one over the threshold', () => {
   assert.equal(decide(listResult({ activeUsed: 95, otherStatus: 'error' }), opts).action, 'exhausted')
   assert.equal(decide(listResult({ activeUsed: 95, otherUsed: 92 }), opts).action, 'exhausted')
+})
+
+test('a parked account Orca can no longer refresh counts with its last figures', () => {
+  const stale = { otherStatus: 'error', otherFailure: 'stale-token' }
+  assert.equal(decide(listResult({ activeUsed: 95, ...stale }), opts).to.id, 'acct-b')
+  assert.equal(decide(listResult({ activeUsed: 95, otherUsed: 92, ...stale }), opts).action, 'exhausted')
 })
 
 test('extra usage is read only when the account has it on', () => {

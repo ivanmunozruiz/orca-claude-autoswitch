@@ -52,6 +52,7 @@ Every minute, and when you press the status bar item:
 2. It trusts the active account's reading only when Orca took it with that account's credentials. Right after a switch Orca can still hold the previous account's figures, and the plugin waits.
 3. A window whose reset time has passed counts as empty.
 4. If the active account is at or over the threshold, it switches to the other account with the lowest usage, as long as it has a reading and is under the threshold. It never switches twice within 10 minutes.
+5. Orca stops refreshing an account some time after Claude last ran on it ("Claude usage updates the next time Claude runs"). Its last figures still count, so it stays a target; any other failed reading does not.
 
 Only the 5-hour and weekly windows count, not per-model limits. Only accounts on this machine count, not WSL ones.
 

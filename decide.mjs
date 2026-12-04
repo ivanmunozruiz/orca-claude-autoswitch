@@ -59,12 +59,18 @@ export function decide(result, { threshold, now, systemLabel }) {
   const others = (limits?.inactiveClaudeAccounts ?? [])
     .map((entry) => (entry.accountId === SYSTEM_INACTIVE_ID ? { ...entry, accountId: 'system' } : entry))
     .filter((entry) => entry.accountId !== activeId && !isWsl(claude, entry.accountId))
-    .map((entry) => ({
-      id: entry.accountId,
-      label: labelOf(claude, entry.accountId, systemLabel),
-      used: peakPercent(entry.rateLimits, now),
-      extra: extraOf(entry.rateLimits),
-    }))
+    .map((entry) => {
+      // Orca stops refreshing a parked account once its token ages (`stale-token`, "updates the next
+      // time Claude runs") but keeps its last figures, and the login still works: count those.
+      const stale = entry.rateLimits?.usageMetadata?.failureKind === 'stale-token'
+      const parked = stale ? { ...entry.rateLimits, status: 'ok' } : entry.rateLimits
+      return {
+        id: entry.accountId,
+        label: labelOf(claude, entry.accountId, systemLabel),
+        used: peakPercent(parked, now),
+        extra: extraOf(parked),
+      }
+    })
 
   const active = { id: activeId, label: labelOf(claude, activeId, systemLabel), used: activeUsed, extra: trusted ? extraOf(reading) : null }
   const base = { threshold, active, others }
