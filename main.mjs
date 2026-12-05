@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { decide } from './decide.mjs'
 
 const POLL_MS = 60_000
@@ -11,14 +11,25 @@ const COOLDOWN_MS = 10 * 60_000
 const SPEND_QUIET_MS = 30 * 60_000
 const STATUS_ID = 'usage'
 
-// The Orca CLI that ships with the running app (macOS), then the usual install spots, then PATH.
-function orcaBin() {
+export function orcaBin({
+  platform = process.platform,
+  resourcesPath = process.resourcesPath,
+  execPath = process.execPath,
+  exists = existsSync,
+} = {}) {
+  if (platform === 'win32') {
+    const resources = resourcesPath ?? win32.join(win32.dirname(execPath), 'resources')
+    const bundled = win32.join(resources, 'bin', 'orca.exe')
+    return exists(bundled) ? bundled : 'orca.exe'
+  }
+
+  // The macOS bundle and usual Unix install locations, then PATH.
   const candidates = [
-    join(dirname(process.execPath), '..', 'Resources', 'bin', 'orca'),
+    join(dirname(execPath), '..', 'Resources', 'bin', 'orca'),
     '/usr/local/bin/orca',
     join(homedir(), '.local', 'bin', 'orca'),
   ]
-  return candidates.find((path) => existsSync(path)) ?? 'orca'
+  return candidates.find((path) => exists(path)) ?? 'orca'
 }
 
 function runOrca(args) {

@@ -5,6 +5,23 @@ import * as worker from './main.mjs'
 const NOW = 1_800_000_000_000
 const HOUR = 3_600_000
 
+test('uses the running Windows app resources before any other location', () => {
+  const resourcesPath = String.raw`C:\Program Files\Orca Preview\resources`
+  const bundled = String.raw`C:\Program Files\Orca Preview\resources\bin\orca.exe`
+  const execPath = String.raw`C:\Orca\Orca.exe`
+  assert.equal(worker.orcaBin({ platform: 'win32', resourcesPath, execPath, exists: path => path === bundled }), bundled)
+})
+
+test('finds the bundled Windows CLI alongside Orca when Electron resources are unavailable', () => {
+  const execPath = String.raw`C:\Orca Preview\Orca.exe`
+  const bundled = String.raw`C:\Orca Preview\resources\bin\orca.exe`
+  assert.equal(worker.orcaBin({ platform: 'win32', resourcesPath: null, execPath, exists: path => path === bundled }), bundled)
+})
+
+test('lets Windows look up orca.exe when the bundled launcher is absent', () => {
+  assert.equal(worker.orcaBin({ platform: 'win32', exists: () => false }), 'orca.exe')
+})
+
 // Synthetic `orca account list --json` result: the system login and one managed account.
 // `activeExtra`/`otherExtra` are Orca's `extraUsage`; left out, the account has none (Orca sends null).
 const extra = (spent, spendLimit = 750, enabled = true) => ({ unit: 'currency', currencyCode: 'EUR', enabled, spent, spendLimit })
@@ -47,8 +64,8 @@ test('stays while the active account is under the threshold', () => {
   assert.equal(decide(listResult({ activeUsed: 89 }), opts).action, 'stay')
 })
 
-test('switches to the other account when the 5-hour window crosses the threshold', () => {
-  const d = decide(listResult({ activeUsed: 91 }), opts)
+test('switches to the other account when the 5-hour window reaches the threshold', () => {
+  const d = decide(listResult({ activeUsed: 90 }), opts)
   assert.equal(d.action, 'switch')
   assert.deepEqual(d.to, { id: 'acct-b', label: 'Org B', used: 20, extra: null })
 })
