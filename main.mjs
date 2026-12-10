@@ -10,6 +10,12 @@ const COOLDOWN_MS = 10 * 60_000
 // Extra usage that keeps rising is one episode: tell once, and again only after this long without a rise.
 const SPEND_QUIET_MS = 30 * 60_000
 const STATUS_ID = 'usage'
+// Orca restarts the running Claude sessions seconds after a switch. The plugin looks for them this
+// often, this many times; past that it types nothing.
+const RESTART_POLL_MS = 3_000
+const RESTART_POLLS = 20
+// Typed into a restarted session. A constant: nothing read from Orca (titles, labels) reaches a terminal.
+const CONTINUE_TEXT = 'Continue where you left off. Orca restarted this session to switch Claude accounts, so your last step may not have finished.'
 
 // The Orca CLI that ships with the running app (macOS), then the usual install spots, then PATH.
 function orcaBin() {
@@ -36,12 +42,19 @@ function runOrca(args) {
   })
 }
 
-// The only two things the plugin does to Orca. Tests replace them so they never reach the real CLI.
+// Everything the plugin does to Orca. Tests replace them so they never reach the real CLI.
 export const io = {
   listAccounts: () => runOrca(['account', 'list']),
   selectAccount: (id) => runOrca(['account', 'select', '--agent', 'claude', '--account', id]),
+  listAgents: async () => (await runOrca(['agent', 'list'])).agents,
+  listTerminals: async () => (await runOrca(['terminal', 'list', '--limit', '1000'])).terminals,
+  sendText: (handle, text) => runOrca(['terminal', 'send', '--terminal', handle, '--text', text, '--enter']),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
 }
+
+// How `orca agent list` names the pane of a terminal.
+const paneOf = (terminal) => `${terminal.tabId}:${terminal.leafId}`
 
 let timer = null
 
@@ -75,10 +88,63 @@ export default function activate(orca) {
     }
   }
 
+  // The Claude agents working right now: their pane, and the terminal process each runs in.
+  async function workingPanes() {
+    try {
+      const [agents, terminals] = await Promise.all([io.listAgents(), io.listTerminals()])
+      const working = new Set(agents.filter((a) => a.agent === 'claude' && a.kind === 'terminal' && a.state === 'working').map((a) => a.paneKey))
+      return new Map(terminals.filter((t) => t.incarnationId && working.has(paneOf(t))).map((t) => [paneOf(t), t.incarnationId]))
+    } catch (error) {
+      orca.log(`could not list the working agents: ${error.message}`)
+      return new Map()
+    }
+  }
+
+  // Orca restarts each running Claude session on the new account (`claude --resume`) and leaves it
+  // waiting for input. Types the continue message into the panes of `before`, once each, and only
+  // into a new process that reported idle on two checks in a row: the old one is never typed into.
+  async function continueWorking(before) {
+    const total = before.size
+    const moved = new Set()
+    let sent = 0
+    let idle = new Set()
+    for (let i = 0; i < RESTART_POLLS && before.size; i++) {
+      await io.sleep(RESTART_POLL_MS)
+      let agents, terminals
+      try {
+        ;[agents, terminals] = await Promise.all([io.listAgents(), io.listTerminals()])
+      } catch (error) {
+        orca.log(`could not look for the restarted sessions: ${error.message}`)
+        continue
+      }
+      const done = new Set(agents.filter((a) => a.state === 'done').map((a) => a.paneKey))
+      const fresh = terminals.filter((t) => before.has(paneOf(t)) && before.get(paneOf(t)) !== t.incarnationId)
+      for (const t of fresh) moved.add(paneOf(t))
+      const restarted = fresh.filter((t) => done.has(paneOf(t)))
+      for (const t of restarted.filter((t) => idle.has(t.incarnationId))) {
+        before.delete(paneOf(t))
+        try {
+          await io.sendText(t.handle, CONTINUE_TEXT)
+          sent++
+        } catch (error) {
+          orca.log(`could not tell a restarted session to continue: ${error.message}`)
+        }
+      }
+      idle = new Set(restarted.map((t) => t.incarnationId))
+    }
+    // Orca's default only restarts idle sessions: a busy one stays on the old account until told otherwise.
+    const told = [`Typed the continue message into ${sent} of ${total} working agents.`]
+    if (moved.size < total) told.push(`${total - moved.size} kept running on the old account: to have Orca move them, set "When you switch accounts while Claude is running in terminals" to "Always restart" in its settings.`)
+    if (sent < moved.size) told.push(`${moved.size - sent} restarted but did not take the message: look at them.`)
+    orca.log(told.join(' '))
+    return told.join(' ')
+  }
+
   async function run() {
     const threshold = Number(await orca.settings.get('threshold')) || 90
     const systemLabel = String((await orca.settings.get('systemLabel')) ?? '').trim()
     const returnToDefault = (await orca.settings.get('returnToDefault')) !== false
+    const continueAfterSwitch = (await orca.settings.get('continueAfterSwitch')) !== false
     const now = io.now()
     let d
     try {
@@ -96,6 +162,7 @@ export default function activate(orca) {
     await watchSpending(d, now)
 
     if (d.action === 'switch' && now - lastSwitchAt >= COOLDOWN_MS) {
+      const working = continueAfterSwitch ? await workingPanes() : new Map()
       try {
         await io.selectAccount(d.to.id)
       } catch (error) {
@@ -110,7 +177,10 @@ export default function activate(orca) {
         : `${d.active.label} reached ${d.active.used}% (threshold ${threshold}%). ${d.to.label} is at ${d.to.used}%.`
       await notify(`Claude switched ${d.back ? 'back ' : ''}to ${d.to.label}`, message)
       await status({ text: `${d.to.label} ${d.to.used}%`, tone: 'neutral', tooltip: tooltip(d, d.to.id) })
-      return `Switched to ${d.to.label}. ${message}`
+      if (!working.size) return `Switched to ${d.to.label}. ${message}`
+      const told = await continueWorking(working)
+      await notify('Claude Auto-switch', told)
+      return `Switched to ${d.to.label}. ${message} ${told}`
     }
 
     if (d.action === 'exhausted' && !warnedExhausted) {

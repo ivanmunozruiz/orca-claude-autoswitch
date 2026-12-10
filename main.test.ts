@@ -111,17 +111,58 @@ test('extra usage is read only when the account has it on', () => {
 })
 
 // `list` is a result, or a function giving the result of each successive check.
-async function mount(list, { now = () => NOW, settings = {} } = {}) {
+// `panes(switched)` gives Orca's agents and terminals, before and after the switch.
+async function mount(list, { now = () => NOW, settings = {}, panes = () => ({ agents: [], terminals: [] }) } = {}) {
   const selected = []
+  const typed = []
   worker.io.listAccounts = async () => (typeof list === 'function' ? list() : list)
   worker.io.selectAccount = async (id) => {
     selected.push(id)
   }
+  worker.io.listAgents = async () => panes(selected.length > 0).agents
+  worker.io.listTerminals = async () => panes(selected.length > 0).terminals
+  worker.io.sendText = async (handle, text) => {
+    typed.push([handle, text])
+  }
+  worker.io.sleep = async () => {}
   worker.io.now = now
   const host = mockHost({ capabilities: ['notifications:show', 'settings:own'], settings: { threshold: 90, ...settings } })
   const w = await mountWorker(worker, { host, commands: ['check'] })
-  return { w, host, selected }
+  return { w, host, selected, typed }
 }
+
+// Four Claude sessions in Orca. On the switch Orca restarts three of them (a new process in the same
+// pane); `kept` goes on in its old process and ends its turn there.
+function panesAround(switched) {
+  const pane = (id, state, restarted, agent = 'claude') => ({
+    agent: { agent, kind: 'terminal', state: switched ? 'done' : state, paneKey: `tab-${id}:leaf-${id}` },
+    terminal: { handle: `term-${id}`, tabId: `tab-${id}`, leafId: `leaf-${id}`, incarnationId: switched && restarted ? `${id}-2` : `${id}-1` },
+  })
+  const all = [pane('busy', 'working', true), pane('idle', 'done', true), pane('kept', 'working', false), pane('codex', 'working', true, 'codex')]
+  return { agents: all.map((p) => p.agent), terminals: all.map((p) => p.terminal) }
+}
+
+test('after a switch, the worker tells the Claude agents that were working to continue, once restarted', async () => {
+  const { w, host, selected, typed } = await mount(listResult({ activeUsed: 95 }), { panes: panesAround })
+  await w.command('check')
+  assert.deepEqual(selected, ['acct-b'])
+  assert.equal(typed.length, 1)
+  assert.equal(typed[0][0], 'term-busy')
+  assert.match(typed[0][1], /^Continue where you left off\./)
+  const told = host.callsOf('notifications.show')
+  assert.equal(told.length, 2)
+  assert.match(told[1].body, /^Typed the continue message into 1 of 2 working agents\. 1 kept running on the old account: .*"Always restart"/)
+  await w.deactivate()
+})
+
+test('with the setting off, the worker types into no terminal', async () => {
+  const { w, host, selected, typed } = await mount(listResult({ activeUsed: 95 }), { panes: panesAround, settings: { continueAfterSwitch: false } })
+  await w.command('check')
+  assert.deepEqual(selected, ['acct-b'])
+  assert.deepEqual(typed, [])
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await w.deactivate()
+})
 
 test('the worker switches once, notifies, and does not bounce while the reading catches up', async () => {
   const { w, host, selected } = await mount(listResult({ activeUsed: 95 }))

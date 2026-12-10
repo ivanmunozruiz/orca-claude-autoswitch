@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "claude-autoswitch",
   "name": "Claude Auto-switch",
-  "version": "0.4.0",
-  "description": "Switches Orca to another Claude account you added in Orca when the active one nears its 5-hour or weekly limit. It never reads or stores tokens: Orca signs in and switches.",
+  "version": "0.5.0",
+  "description": "Switches Orca to another Claude account you added in Orca when the active one nears its 5-hour or weekly limit, and tells the Claude agents that were working to continue. It never reads or stores tokens: Orca signs in and switches.",
   "author": { "name": "ivanmunozruiz", "url": "https://github.com/ivanmunozruiz" },
   "repository": "https://github.com/ivanmunozruiz/orca-claude-autoswitch",
   "license": "MIT",
@@ -37,6 +37,13 @@
         "key": "returnToDefault",
         "title": "Return to your default account",
         "description": "After your default account (your normal `claude` login) runs out and Orca moves to another one, switch back as soon as it is under the threshold again. If you leave it by hand while it still has room, the plugin leaves you there.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "continueAfterSwitch",
+        "title": "Tell working agents to continue",
+        "description": "Orca restarts a running Claude session on the new account, and it then waits for you. With this on, the plugin types one fixed message, asking it to continue, into the terminal of each Claude agent that was working when it switched and that Orca restarted. It types into no other terminal. Orca restarts busy sessions only when its own setting \"When you switch accounts while Claude is running in terminals\" is \"Always restart\".",
         "type": "boolean",
         "default": true
       },
